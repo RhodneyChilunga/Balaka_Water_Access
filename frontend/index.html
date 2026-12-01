@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Balaka Water Access</title>
+  <meta name="description" content="Database-driven water access and borehole monitoring web map for Balaka District, Malawi (PostGIS + Flask + Leaflet).">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Cpath d=%22M16 3C16 3 6 15 6 21a10 10 0 0 0 20 0C26 15 16 3 16 3z%22 fill=%22%230e7490%22/%3E%3C/svg%3E">
+</head>
+<body>
+<div class="app">
+
+  <!-- ======================= SIDE PANEL ======================= -->
+  <aside class="panel" id="panel">
+    <header class="panel-head">
+      <h1>Balaka Water Access</h1>
+      <p class="sub">Water Access &amp; Borehole Monitoring System for Balaka District, Malawi. Store, update and analyse water points. All spatial analysis runs in PostGIS.</p>
+    </header>
+
+    <!-- 1. Analysis settings -->
+    <section class="card">
+      <h2>1. Analysis settings</h2>
+      <label class="field-label" for="distance">Maximum walking distance: <strong id="distanceLabel">500 m</strong></label>
+      <input type="range" id="distance" min="100" max="3000" step="100" value="500">
+      <div class="chips">
+        <button class="chip" data-m="250">250 m</button>
+        <button class="chip active" data-m="500">500 m <small>(national standard)</small></button>
+        <button class="chip" data-m="1000">1 km</button>
+      </div>
+      <label class="toggle"><input type="checkbox" id="countRepair" checked> Count boreholes that <em>need repair</em> as working</label>
+      <p class="status" id="status" role="status">Loading…</p>
+    </section>
+
+    <!-- 2. Summary -->
+    <section class="card">
+      <h2>2. Summary <span class="muted" id="summaryFor"></span></h2>
+      <p class="note" id="studyNote"></p>
+      <div class="stats">
+        <div class="stat"><span class="num" id="sWp">–</span><span class="lbl">water points <small id="sWpBreak"></small></span></div>
+        <div class="stat"><span class="num" id="sFunc">–</span><span class="lbl">fully functional</span></div>
+        <div class="stat good"><span class="num" id="sPctServed">–</span><span class="lbl">of people within reach</span></div>
+        <div class="stat bad"><span class="num" id="sUnderPop">–</span><span class="lbl">people underserved <small id="sUnderVil"></small></span></div>
+        <div class="stat"><span class="num" id="sPerPoint">–</span><span class="lbl">people per working water point <small>(standard: 250)</small></span></div>
+        <div class="stat"><span class="num" id="sAvgDist">–</span><span class="lbl">average distance to nearest working point</span></div>
+      </div>
+      <p class="note" id="sFarthest"></p>
+    </section>
+
+    <!-- 3. Click on the map -->
+    <section class="card">
+      <h2>3. Click on the map</h2>
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-mode="nearest" role="tab">Nearest water</button>
+        <button class="tab" data-mode="add" role="tab">Add water point</button>
+        <button class="tab" data-mode="report" role="tab">Report</button>
+      </div>
+
+      <div id="nearestBox" class="mode-box">
+        <p class="hint">Click anywhere on the map to find the 3 nearest working water points and the walking distance.</p>
+        <div id="nearestResult"></div>
+      </div>
+
+      <form id="addForm" class="mode-box hidden" novalidate>
+        <p class="hint">Register a new water point (for example a newly drilled borehole). Click the map to place it.</p>
+        <label class="field-label" for="aName">Name</label>
+        <input type="text" id="aName" maxlength="120" placeholder="e.g. Borehole at Kankao school">
+        <div class="two">
+          <div>
+            <label class="field-label" for="aType">Type</label>
+            <select id="aType"><option>Borehole</option><option>Protected well</option><option>Tap / kiosk</option><option>Other</option></select>
+          </div>
+          <div>
+            <label class="field-label" for="aStatus">Status</label>
+            <select id="aStatus"><option>Functional</option><option>Needs repair</option><option>Not functional</option><option>Unknown</option></select>
+          </div>
+        </div>
+        <div class="two">
+          <div>
+            <label class="field-label" for="aUsers">Users (people)</label>
+            <input type="number" id="aUsers" min="0" max="20000" placeholder="250">
+          </div>
+          <div>
+            <label class="field-label" for="aManaged">Managed by</label>
+            <input type="text" id="aManaged" maxlength="120" placeholder="Water Point Committee">
+          </div>
+        </div>
+        <label class="field-label" for="aInspector">Recorded by</label>
+        <input type="text" id="aInspector" maxlength="100">
+        <p class="coords" id="aCoords">Location: not set. Click the map.</p>
+        <button type="submit" class="btn primary" id="aSubmit">Save water point to database</button>
+        <p class="status" id="aStatusMsg" role="status"></p>
+      </form>
+
+      <form id="reportForm" class="mode-box hidden" novalidate>
+        <p class="hint">Community report. Click the map to place it, then fill in the form.</p>
+        <label class="field-label" for="rType">Report type</label>
+        <select id="rType" required>
+          <option value="new_borehole_request">Request a new borehole here</option>
+          <option value="broken_water_point">Water point broken</option>
+          <option value="water_quality">Water quality problem</option>
+          <option value="data_error">Error in the map data</option>
+          <option value="other">Other</option>
+        </select>
+        <div id="impactBox" class="impact hidden"></div>
+        <label class="field-label" for="rWp">Related water point (optional)</label>
+        <select id="rWp"><option value="">None</option></select>
+        <label class="field-label" for="rDesc">Description</label>
+        <textarea id="rDesc" rows="3" maxlength="1000" required placeholder="e.g. Women here walk more than 2 km to the nearest borehole"></textarea>
+        <label class="field-label" for="rName">Your name (optional)</label>
+        <input type="text" id="rName" maxlength="100">
+        <p class="coords" id="rCoords">Location: not set. Click the map.</p>
+        <button type="submit" class="btn primary" id="rSubmit">Save report to database</button>
+        <p class="status" id="rStatus" role="status"></p>
+      </form>
+    </section>
+
+    <!-- 4. Selected water point: details, history, new inspection -->
+    <section class="card" id="wpCard">
+      <h2>4. Water point details</h2>
+      <p class="hint" id="wpEmpty">Click a water point on the map (or in a list) to see its details and inspection history, and to record a new inspection.</p>
+      <div id="wpDetails" class="hidden">
+        <div id="wpInfo"></div>
+        <h3 class="sub-h">Inspection history</h3>
+        <ul id="wpHistory" class="history"></ul>
+        <form id="inspForm" novalidate>
+          <h3 class="sub-h">Record a new inspection</h3>
+          <div class="two">
+            <div>
+              <label class="field-label" for="iDate">Date</label>
+              <input type="date" id="iDate">
+            </div>
+            <div>
+              <label class="field-label" for="iStatus">Status found</label>
+              <select id="iStatus"><option>Functional</option><option>Needs repair</option><option>Not functional</option><option>Unknown</option></select>
+            </div>
+          </div>
+          <div class="two">
+            <div>
+              <label class="field-label" for="iUsers">Users (optional)</label>
+              <input type="number" id="iUsers" min="0" max="20000">
+            </div>
+            <div>
+              <label class="field-label" for="iWater">Water today?</label>
+              <select id="iWater"><option value="">–</option><option value="true">Yes</option><option value="false">No</option></select>
+            </div>
+          </div>
+          <label class="field-label" for="iNotes">Notes</label>
+          <textarea id="iNotes" rows="2" maxlength="1000" placeholder="e.g. Pump rods replaced by area mechanic"></textarea>
+          <label class="field-label" for="iInspector">Inspector</label>
+          <input type="text" id="iInspector" maxlength="100">
+          <button type="submit" class="btn primary">Save inspection</button>
+          <button type="button" class="btn danger" id="wpDelete">Delete water point</button>
+          <p class="status" id="iStatusMsg" role="status"></p>
+        </form>
+      </div>
+    </section>
+
+    <!-- 5. Repair priority -->
+    <section class="card">
+      <h2>5. Which boreholes should be repaired first?</h2>
+      <p class="hint">For each borehole that is broken or needs repair: how many people have <strong>no other</strong> working water point within the chosen distance (unique catchment).</p>
+      <div class="table-wrap">
+        <table id="repairTable">
+          <thead><tr><th>#</th><th>Water point</th><th>Status</th><th class="r">People</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 6. TA table -->
+    <section class="card">
+      <h2>6. Results by Traditional Authority</h2>
+      <div class="table-wrap">
+        <table id="taTable">
+          <thead><tr><th>TA</th><th class="r">Points</th><th class="r">People / point</th><th class="r">Underserved</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <p class="note">Grey rows: no monitoring data yet (fewer than 10 water points recorded). Add water points there and the TA joins the analysis automatically.</p>
+    </section>
+
+    <!-- 7. Best new sites -->
+    <section class="card">
+      <h2>7. Where should new boreholes be drilled?</h2>
+      <p class="hint">Greedy "maximal covering" search in PostGIS: the sites that would bring the most underserved people within the chosen distance.</p>
+      <button class="btn" id="bestSitesBtn">Find 5 best new sites</button>
+      <ol id="bestSites" class="sites"></ol>
+    </section>
+
+    <!-- 8. Reports -->
+    <section class="card">
+      <h2>8. Community reports <span class="muted" id="reportCount"></span></h2>
+      <ul id="reportList" class="reports"></ul>
+    </section>
+
+    <!-- 9. Downloads -->
+    <section class="card">
+      <h2>9. Download results</h2>
+      <div class="downloads">
+        <a class="btn" id="dlWp" href="/api/water-points?format=csv">All water points (CSV)</a>
+        <a class="btn" id="dlRepair" href="#">Repair priority list (CSV)</a>
+        <a class="btn" id="dlCsv" href="#">Underserved settlements (CSV)</a>
+        <a class="btn" id="dlGeo" href="#">Underserved settlements (GeoJSON)</a>
+        <a class="btn" id="dlAll" href="#">All settlements with distance (CSV)</a>
+      </div>
+    </section>
+
+    <footer class="sources">
+      <strong>Data:</strong> Water Point Functionality and Service Monitoring, Malawi 2023 (Trócaire / openwashdata, CC BY 4.0);
+      GRID3 Settlement Extents v3.0; HDX admin boundaries; NSO 2023 population projection; OpenStreetMap place names.
+      Distances are straight-line, in UTM zone 36S.
+    </footer>
+  </aside>
+
+  <!-- ======================= MAP ======================= -->
+  <main class="map-wrap">
+    <div id="map" aria-label="Map of Balaka District"></div>
+  </main>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
